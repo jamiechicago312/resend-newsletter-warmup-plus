@@ -1,0 +1,343 @@
+name: Create Newsletter
+
+on:
+  issues:
+    types: [labeled]
+  workflow_dispatch:
+    inputs:
+      issue_number:
+        description: 'Issue number to process'
+        required: true
+        type: number
+
+permissions:
+  contents: write
+  pull-requests: write
+  issues: write
+
+jobs:
+  validate-template:
+    if: github.event.label.name == 'newsletter' || github.event_name == 'workflow_dispatch'
+    runs-on: ubuntu-latest
+    outputs:
+      is_valid: ${{ steps.validate.outputs.is_valid }}
+      missing_fields: ${{ steps.validate.outputs.missing_fields }}
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Fetch issue data
+        id: issue
+        uses: actions/github-script@v7
+        with:
+          github-token: ${{ secrets.GITHUB_TOKEN }}
+          script: |
+            const issueNumber = context.eventName === 'workflow_dispatch' 
+              ? context.payload.inputs.issue_number 
+              : context.issue.number;
+            
+            const { data: issue } = await github.rest.issues.get({
+              owner: context.repo.owner,
+              repo: context.repo.repo,
+              issue_number: issueNumber
+            });
+            
+            return {
+              number: issue.number,
+              body: issue.body
+            };
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+
+      - name: Validate issue template
+        id: validate
+        env:
+          ISSUE_BODY: ${{ fromJSON(steps.issue.outputs.result).body }}
+        run: |
+          # Run validation script
+          if python email_tools/create-newsletter/validate_issue.py "$ISSUE_BODY"; then
+            echo "is_valid=true" >> $GITHUB_OUTPUT
+            echo "missing_fields=" >> $GITHUB_OUTPUT
+          else
+            echo "is_valid=false" >> $GITHUB_OUTPUT
+            # Capture missing fields from stderr
+            missing=$(python email_tools/create-newsletter/validate_issue.py "$ISSUE_BODY" 2>&1 || true)
+            echo "missing_fields<<EOF" >> $GITHUB_OUTPUT
+            echo "$missing" >> $GITHUB_OUTPUT
+            echo "EOF" >> $GITHUB_OUTPUT
+          fi
+
+      - name: Comment on issue if invalid
+        if: steps.validate.outputs.is_valid != 'true'
+        uses: actions/github-script@v7
+        with:
+          github-token: ${{ secrets.GITHUB_TOKEN }}
+          script: |
+            const issueData = ${{ steps.issue.outputs.result }};
+            const missingFields = `${{ steps.validate.outputs.missing_fields }}`;
+            const comment = `## ❌ Newsletter Template Validation Failed
+            
+            The issue template is missing required fields or contains invalid data.
+            
+            ${missingFields}
+            
+            Please update the issue with the correct information and ensure all required fields are filled out.
+            
+            ### Required Fields:
+            - Newsletter Date (format: YYYYMMDD)
+            - Blog Posts to Feature (with URLs)
+            - Blog Post Photo Assets (image filenames)
+            - From Email Name
+            
+            Once updated, remove and re-add the \`newsletter\` label to trigger the workflow again.`;
+            
+            await github.rest.issues.createComment({
+              owner: context.repo.owner,
+              repo: context.repo.repo,
+              issue_number: issueData.number,
+              body: comment
+            });
+
+  create-newsletter:
+    needs: validate-template
+    if: needs.validate-template.outputs.is_valid == 'true'
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Fetch issue data
+        id: issue
+        uses: actions/github-script@v7
+        with:
+          github-token: ${{ secrets.GITHUB_TOKEN }}
+          script: |
+            const issueNumber = context.eventName === 'workflow_dispatch' 
+              ? context.payload.inputs.issue_number 
+              : context.issue.number;
+            
+            const { data: issue } = await github.rest.issues.get({
+              owner: context.repo.owner,
+              repo: context.repo.repo,
+              issue_number: issueNumber
+            });
+            
+            return {
+              number: issue.number,
+              body: issue.body
+            };
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+
+      - name: Extract issue data
+        id: extract
+        env:
+          ISSUE_BODY: ${{ fromJSON(steps.issue.outputs.result).body }}
+        run: |
+          # Extract data from issue
+          data=$(python email_tools/create-newsletter/extract_issue_data.py "$ISSUE_BODY")
+          echo "data=$data" >> $GITHUB_OUTPUT
+          
+          # Extract newsletter date
+          newsletter_date=$(echo "$data" | jq -r '.newsletter_date')
+          echo "newsletter_date=$newsletter_date" >> $GITHUB_OUTPUT
+          
+          # Create full prompt by combining newsletter_prompt.md and issue data
+          cat email_tools/create-newsletter/newsletter_prompt.md > /tmp/full_prompt.md
+          echo "" >> /tmp/full_prompt.md
+          echo "---" >> /tmp/full_prompt.md
+          echo "" >> /tmp/full_prompt.md
+          echo "$data" | jq -r '.agent_prompt' >> /tmp/full_prompt.md
+          
+          # Save prompt to output
+          {
+            echo 'prompt<<PROMPT_EOF'
+            cat /tmp/full_prompt.md
+            echo 'PROMPT_EOF'
+          } >> $GITHUB_OUTPUT
+
+      - name: Comment on issue - Starting newsletter creation
+        uses: actions/github-script@v7
+        with:
+          github-token: ${{ secrets.GITHUB_TOKEN }}
+          script: |
+            const issueData = ${{ steps.issue.outputs.result }};
+            await github.rest.issues.createComment({
+              owner: context.repo.owner,
+              repo: context.repo.repo,
+              issue_number: issueData.number,
+              body: `## 🚀 Newsletter Creation Started
+              
+              The AI drafting agent is now creating your newsletter for **${{ steps.extract.outputs.newsletter_date }}**.
+              
+              This process will:
+              1. Reference the most recent newsletter for styling
+              2. Read and summarize the blog posts
+              3. Check for new releases in tracked product repositories
+              4. Generate subject.jinja2, body.jinja2, and draft.md
+              5. Create a pull request with the newsletter files
+              
+              You'll be notified when the PR is ready for review.`
+            });
+
+      - name: Install dependencies
+        run: |
+          pip install openhands-sdk openhands-tools
+
+      - name: Save prompt to file
+        run: |
+          cat > /tmp/newsletter_task.md << 'TASK_EOF'
+          ${{ steps.extract.outputs.prompt }}
+          
+          After creating all three newsletter files (subject.jinja2, body.jinja2, draft.md) in the correct location (email_tools/templates/${{ steps.extract.outputs.newsletter_date }}-newsletter/):
+          
+          1. Review all the files to ensure they are correct
+          2. The files should be ready to commit
+          
+          Do NOT create a branch or PR - the workflow will handle that.
+          TASK_EOF
+
+      - name: Run AI Agent
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          LLM_API_KEY: ${{ secrets.LLM_API_KEY }}
+          LMNR_API_KEY: ${{ secrets.LMNR_CREATE_NEWSLETTER_API_KEY }}
+          ISSUE_NUMBER: ${{ fromJSON(steps.issue.outputs.result).number }}
+        run: |
+          python email_tools/create-newsletter/run_agent.py \
+            --task-file /tmp/newsletter_task.md \
+            --newsletter-date "${{ steps.extract.outputs.newsletter_date }}" \
+            --issue-number "$ISSUE_NUMBER"
+
+      - name: Create branch and PR
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          # Configure git
+          git config user.name "github-actions[bot]"
+          git config user.email "github-actions[bot]@users.noreply.github.com"
+          
+          # Verify newsletter directory exists
+          newsletter_dir="email_tools/templates/${{ steps.extract.outputs.newsletter_date }}-newsletter"
+          if [ ! -d "$newsletter_dir" ]; then
+            echo "Error: Newsletter directory not found: $newsletter_dir" >&2
+            echo "The agent may have failed to create the files." >&2
+            echo "Directory contents of email_tools/templates/:" >&2
+            ls -la email_tools/templates/ || echo "Templates directory not found"
+            exit 1
+          fi
+          
+          # Verify expected files exist
+          missing_files=()
+          for file in subject.jinja2 body.jinja2 draft.md; do
+            if [ ! -f "$newsletter_dir/$file" ]; then
+              missing_files+=("$file")
+            fi
+          done
+          
+          if [ ${#missing_files[@]} -gt 0 ]; then
+            echo "Error: Missing required files in $newsletter_dir:" >&2
+            printf '  - %s\n' "${missing_files[@]}" >&2
+            echo "Files found:" >&2
+            ls -la "$newsletter_dir" || echo "Could not list directory"
+            exit 1
+          fi
+          
+          # Create new branch from main (not from current branch)
+          # This ensures the newsletter PR only contains template files, not workflow fixes
+          base_branch_name="newsletter/${{ steps.extract.outputs.newsletter_date }}"
+          
+          # Check if branch exists on remote and find next available suffix
+          git fetch origin
+          branch_name="$base_branch_name"
+          counter=1
+          while git ls-remote --heads origin "$branch_name" | grep -q "$branch_name"; do
+            branch_name="${base_branch_name}-${counter}"
+            counter=$((counter + 1))
+          done
+          
+          echo "Using branch name: $branch_name"
+          git checkout -b "$branch_name" origin/main
+          
+          # The agent created newsletter files are untracked, so they remain in working directory
+          # Add newsletter files only (excludes any other changes from the fix branch)
+          git add "$newsletter_dir"
+          
+          # Commit
+          git commit -m "Add newsletter for ${{ steps.extract.outputs.newsletter_date }}"
+          
+          # Push
+          git push -u origin "$branch_name"
+          
+          # Create PR using GitHub CLI
+          gh pr create \
+            --title "Newsletter: ${{ steps.extract.outputs.newsletter_date }}" \
+            --body "Closes #${{ fromJSON(steps.issue.outputs.result).number }}
+
+          Automatically generated newsletter files for ${{ steps.extract.outputs.newsletter_date }}.
+          
+          ## Review Checklist
+          - [ ] Subject line is punchy and engaging
+          - [ ] Blog post summaries are accurate and enticing
+          - [ ] Release notes are up-to-date and relevant
+          - [ ] All links and images work correctly
+          - [ ] Tone matches previous newsletters
+          - [ ] draft.md is ready for Notion
+          " \
+            --label "newsletter" \
+            --base main
+
+      - name: Comment on issue - Success
+        if: success()
+        uses: actions/github-script@v7
+        with:
+          github-token: ${{ secrets.GITHUB_TOKEN }}
+          script: |
+            const issueData = ${{ steps.issue.outputs.result }};
+            await github.rest.issues.createComment({
+              owner: context.repo.owner,
+              repo: context.repo.repo,
+              issue_number: issueData.number,
+              body: `## ✅ Newsletter Created Successfully
+              
+              The newsletter for **${{ steps.extract.outputs.newsletter_date }}** has been created!
+              
+              A pull request has been opened with the newsletter files. Please review:
+              - The subject line
+              - Blog post summaries
+              - Release notes
+              - Overall content and formatting
+              
+              The draft.md file can be copied to Notion for team editing.`
+            });
+
+      - name: Comment on issue - Failure
+        if: failure()
+        uses: actions/github-script@v7
+        with:
+          github-token: ${{ secrets.GITHUB_TOKEN }}
+          script: |
+            const issueData = ${{ steps.issue.outputs.result }};
+            await github.rest.issues.createComment({
+              owner: context.repo.owner,
+              repo: context.repo.repo,
+              issue_number: issueData.number,
+              body: `## ❌ Newsletter Creation Failed
+              
+              There was an error creating the newsletter. Please check the [workflow run logs](https://github.com/${{ github.repository }}/actions/runs/${{ github.run_id }}) for details.
+              
+              You may need to:
+              - Verify all blog post URLs are accessible
+              - Check that image files exist on assets.acme.example
+              - Ensure the newsletter date is in the correct format
+              
+              Once issues are resolved, remove and re-add the \`newsletter\` label to retry.`
+            });

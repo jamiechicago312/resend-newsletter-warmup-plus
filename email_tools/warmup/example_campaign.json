@@ -1,0 +1,15 @@
+{
+  "run_id": "acme-news-warmup",
+  "sender_email": "no-reply@news.acme.example",
+  "reply_to": "hello@acme.example",
+  "template_root": "../templates",
+  "target_daily_cap": 57000,
+  "thresholds": {
+    "bounce_rate": 0.04,
+    "complaint_rate": 0.0008,
+    "rolling_window_hours": 72
+  },
+  "metadata": {
+    "notes": "The warm-up starts on the first live send/orchestrate run and follows Resend's exact 17-day 57,000/day guide, including the published hourly caps through day 17. Verify each dated newsletter directory exists under template_root before starting the run."
+  }
+}

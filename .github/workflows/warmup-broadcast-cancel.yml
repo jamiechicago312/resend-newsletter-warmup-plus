@@ -1,0 +1,64 @@
+name: Warmup Broadcast Cancel
+
+on:
+  workflow_dispatch:
+    inputs:
+      cancel_type:
+        description: 'What to cancel'
+        required: true
+        type: choice
+        options:
+          - 'specific campaign'
+          - 'all pending'
+      campaign_id:
+        description: 'Campaign ID (required if canceling specific campaign)'
+        required: false
+        type: string
+        default: ''
+
+jobs:
+  cancel-broadcast:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Validate inputs
+        run: |
+          if [ "${{ inputs.cancel_type }}" = "specific campaign" ] && [ -z "${{ inputs.campaign_id }}" ]; then
+            echo "❌ Error: campaign_id is required when canceling a specific campaign"
+            exit 1
+          fi
+
+      - name: Cancel broadcast
+        id: cancel
+        run: |
+          if [ "${{ inputs.cancel_type }}" = "all pending" ]; then
+            PAYLOAD='{"all": true}'
+            echo "Cancelling ALL pending broadcasts..."
+          else
+            PAYLOAD='{"campaign_id": "${{ inputs.campaign_id }}"}'
+            echo "Cancelling campaign: ${{ inputs.campaign_id }}"
+          fi
+          
+          RESPONSE=$(curl -s -X POST \
+            -H "Authorization: Bearer ${{ secrets.CRON_SECRET }}" \
+            -H "Content-Type: application/json" \
+            -d "$PAYLOAD" \
+            ${{ secrets.WARMUP_API_BASE_URL }}/api/broadcast/cancel)
+          
+          echo "Response: $RESPONSE"
+          echo "response=$RESPONSE" >> $GITHUB_OUTPUT
+          
+          # Check for error
+          if echo "$RESPONSE" | grep -q '"error"'; then
+            echo "❌ Cancel failed!"
+            exit 1
+          fi
+
+      - name: Print result
+        run: |
+          echo "✅ Cancel completed!"
+          echo ""
+          echo "📋 Result:"
+          echo '${{ steps.cancel.outputs.response }}' | jq . 2>/dev/null || echo '${{ steps.cancel.outputs.response }}'
+          echo ""
+          echo "To verify, check status:"
+          echo "curl -H 'Authorization: Bearer \$CRON_SECRET' \$WARMUP_API_BASE_URL/api/broadcast/status"

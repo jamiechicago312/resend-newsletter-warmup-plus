@@ -1,0 +1,7 @@
+resend==0.6.0
+Jinja2==3.1.2
+requests==2.31.0
+psycopg[binary]==3.2.6
+svix==1.59.1
+pytest==8.3.4
+pytest-mock==3.14.0
