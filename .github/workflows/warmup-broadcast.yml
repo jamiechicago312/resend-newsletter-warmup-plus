@@ -1,0 +1,80 @@
+name: Warmup Broadcast
+
+on:
+  workflow_dispatch:
+    inputs:
+      week_number:
+        description: 'Week (test, 1, 2, 3, or 4)'
+        required: true
+        type: choice
+        options:
+          - 'test'
+          - '1'
+          - '2'
+          - '3'
+          - '4'
+      template_dir:
+        description: 'Template directory (leave empty to auto-discover latest newsletter from main)'
+        required: false
+        type: string
+        default: ''
+
+jobs:
+  schedule-broadcast:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Schedule 2-day broadcast campaign
+        id: schedule
+        run: |
+          # Determine week number and test mode
+          if [ "${{ inputs.week_number }}" = "test" ]; then
+            WEEK_NUM=0
+            TEST_MODE=true
+          else
+            WEEK_NUM=${{ inputs.week_number }}
+            TEST_MODE=false
+          fi
+          
+          # Build JSON payload
+          if [ -n "${{ inputs.template_dir }}" ]; then
+            PAYLOAD="{\"week_number\": ${WEEK_NUM}, \"template_dir\": \"${{ inputs.template_dir }}\", \"test_mode\": ${TEST_MODE}}"
+          else
+            PAYLOAD="{\"week_number\": ${WEEK_NUM}, \"test_mode\": ${TEST_MODE}}"
+          fi
+          
+          echo "Scheduling with payload: $PAYLOAD"
+          
+          RESPONSE=$(curl -s -X POST \
+            -H "Authorization: Bearer ${{ secrets.CRON_SECRET }}" \
+            -H "Content-Type: application/json" \
+            -d "$PAYLOAD" \
+            ${{ secrets.WARMUP_API_BASE_URL }}/api/broadcast/schedule)
+          
+          echo "Response: $RESPONSE"
+          echo "response=$RESPONSE" >> $GITHUB_OUTPUT
+      
+      - name: Print success message
+        run: |
+          if [ "${{ inputs.week_number }}" = "test" ]; then
+            echo "🧪 TEST broadcast campaign scheduled!"
+            echo ""
+            echo "Using test audiences (TEST_DAY1_ID, TEST_DAY2_ID)"
+            CAMPAIGN_PREFIX="warmup-test"
+          else
+            echo "✅ Broadcast campaign scheduled for Week ${{ inputs.week_number }}"
+            CAMPAIGN_PREFIX="warmup-week${{ inputs.week_number }}"
+          fi
+          echo ""
+          echo "📋 Response: ${{ steps.schedule.outputs.response }}"
+          echo ""
+          echo "📧 Day 1 will send at next 12pm ET"
+          echo "📧 Day 2 will send 24 hours after Day 1"
+          echo ""
+          echo "Monitor progress at:"
+          echo "${{ secrets.WARMUP_API_BASE_URL }}/api/broadcast/status?campaign_id=${CAMPAIGN_PREFIX}-YYYYMMDD"
+          echo ""
+          echo "Note: The Vercel cron job will automatically send the broadcasts at the scheduled times."
+          echo ""
+          if [ -z "${{ inputs.template_dir }}" ]; then
+            echo "ℹ️  Template was auto-discovered from the latest newsletter in main branch."
+          fi

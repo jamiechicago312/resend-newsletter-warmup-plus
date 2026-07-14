@@ -1,0 +1,4 @@
+-r email_tools/requirements.txt
+PyYAML>=6.0
+openhands-sdk>=0.21.0
+openhands-tools>=0.1.0

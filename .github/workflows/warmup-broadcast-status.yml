@@ -1,0 +1,101 @@
+name: Warmup Broadcast Status
+
+on:
+  workflow_dispatch:
+    inputs:
+      campaign_id:
+        description: 'Campaign ID (leave empty to list all campaigns)'
+        required: false
+        type: string
+        default: ''
+
+jobs:
+  check-status:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Check broadcast status
+        id: status
+        run: |
+          if [ -z "${{ inputs.campaign_id }}" ]; then
+            echo "📊 Fetching status for ALL campaigns..."
+            URL="${{ secrets.WARMUP_API_BASE_URL }}/api/broadcast/status"
+          else
+            echo "📊 Fetching status for campaign: ${{ inputs.campaign_id }}"
+            URL="${{ secrets.WARMUP_API_BASE_URL }}/api/broadcast/status?campaign_id=${{ inputs.campaign_id }}"
+          fi
+          
+          RESPONSE=$(curl -s -H "Authorization: Bearer ${{ secrets.CRON_SECRET }}" "$URL")
+          
+          echo "response=$RESPONSE" >> $GITHUB_OUTPUT
+          
+          # Check for error
+          if echo "$RESPONSE" | grep -q '"error"'; then
+            echo "❌ Status check failed!"
+            echo "$RESPONSE" | jq . 2>/dev/null || echo "$RESPONSE"
+            exit 1
+          fi
+
+      - name: Print status
+        run: |
+          echo "✅ Status retrieved successfully!"
+          echo ""
+          
+          RESPONSE='${{ steps.status.outputs.response }}'
+          
+          # Check if it's a list of campaigns or single campaign
+          if echo "$RESPONSE" | jq -e '.campaigns' >/dev/null 2>&1; then
+            echo "📋 All Campaigns:"
+            echo ""
+            
+            # Pretty print campaigns
+            echo "$RESPONSE" | jq -r '.campaigns[] | 
+              "━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━",
+              "🆔 Campaign: \(.campaign_id)",
+              "📅 Week: \(.week_number) | Status: \(.status)",
+              "📧 Day 1: \(.day1_scheduled_at // "not scheduled") | Status: \(.day1_status // "N/A")",
+              "📧 Day 2: \(.day2_scheduled_at // "not scheduled") | Status: \(.day2_status // "N/A")",
+              "📁 Template: \(.template_dir)",
+              "🕐 Created: \(.created_at)",
+              ""
+            '
+            
+            echo "━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━"
+            
+            # Summary
+            TOTAL=$(echo "$RESPONSE" | jq '.campaigns | length')
+            SCHEDULED=$(echo "$RESPONSE" | jq '[.campaigns[] | select(.status == "scheduled")] | length')
+            COMPLETED=$(echo "$RESPONSE" | jq '[.campaigns[] | select(.status == "completed")] | length')
+            CANCELLED=$(echo "$RESPONSE" | jq '[.campaigns[] | select(.status == "cancelled")] | length')
+            
+            echo ""
+            echo "📊 Summary:"
+            echo "  Total campaigns: $TOTAL"
+            echo "  Scheduled: $SCHEDULED"
+            echo "  Completed: $COMPLETED"
+            echo "  Cancelled: $CANCELLED"
+            
+          else
+            echo "📋 Campaign Details:"
+            echo ""
+            echo "$RESPONSE" | jq -r '
+              "🆔 Campaign: \(.campaign_id)",
+              "📅 Week: \(.week_number) | Status: \(.status)",
+              "",
+              "📧 Sends:",
+              (.sends[] | 
+                "  Day \(.day_number): \(.status)",
+                "    Scheduled: \(.scheduled_at // "not scheduled")",
+                "    Completed: \(.completed_at // "not completed")",
+                "    Events: \(.events | to_entries | map("\(.key): \(.value)") | join(", ") // "none")",
+                ""
+              )
+            '
+          fi
+          
+          echo ""
+          echo "💡 To cancel pending campaigns, use the 'Warmup Broadcast Cancel' workflow"
+
+      - name: Export JSON summary
+        run: |
+          echo "📄 Full JSON response (for debugging):"
+          echo '${{ steps.status.outputs.response }}' | jq . 2>/dev/null || echo '${{ steps.status.outputs.response }}'

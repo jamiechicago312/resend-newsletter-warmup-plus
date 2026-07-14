@@ -1,0 +1,73 @@
+name: Newsletter creation request
+description: Create a new newsletter issue for the AI drafting workflow
+title: "newsletter: YYYYMMDD"
+labels: [newsletter]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Fill out this request to draft a newsletter from the included template system.
+
+  - type: input
+    id: newsletter_date
+    attributes:
+      label: Newsletter date
+      description: Use YYYYMMDD format
+      placeholder: "20260601"
+    validations:
+      required: true
+
+  - type: textarea
+    id: posts
+    attributes:
+      label: Blog posts to feature
+      description: One post per line in the format URL | display order
+      placeholder: |
+        https://www.acme.example/blog/first-post | 1
+        https://www.acme.example/blog/second-post | 2
+    validations:
+      required: true
+
+  - type: textarea
+    id: images
+    attributes:
+      label: Image filenames
+      description: One image filename per featured post, in matching order
+      placeholder: |
+        first-post.png
+        second-post.png
+    validations:
+      required: true
+
+  - type: input
+    id: from_email
+    attributes:
+      label: From display name
+      description: Name shown in the From field
+      placeholder: "Acme Company"
+    validations:
+      required: true
+
+  - type: textarea
+    id: introduction
+    attributes:
+      label: Optional introduction
+      description: Opening copy to include before the primary story
+      placeholder: "Optional"
+
+  - type: textarea
+    id: conclusion
+    attributes:
+      label: Optional conclusion
+      description: Closing copy or CTA details
+      placeholder: "Optional"
+
+  - type: checkboxes
+    id: checks
+    attributes:
+      label: Confirmations
+      options:
+        - label: I confirmed the blog post URLs are correct
+          required: true
+        - label: I confirmed the referenced image files exist in the configured asset location
+          required: true
